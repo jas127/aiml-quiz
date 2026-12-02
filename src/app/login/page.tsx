@@ -5,6 +5,15 @@ import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { AlertCircle, Lock, ArrowLeft } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { ALLOWED_EMAIL_DOMAIN } from "@/lib/domain";
+
+function getInitialError(urlError: string | null): string | null {
+  if (!urlError) return null;
+  if (urlError === "domain_not_allowed") {
+    return `Access is restricted to @${ALLOWED_EMAIL_DOMAIN} Google accounts only. Please sign in with your institute email.`;
+  }
+  return "Authentication failed. Please try signing in with Google again.";
+}
 
 function LoginContent() {
   const searchParams = useSearchParams();
@@ -12,9 +21,7 @@ function LoginContent() {
   const urlError = searchParams.get("error");
 
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(
-    urlError ? "Authentication failed. Please try signing in with Google again." : null
-  );
+  const [error, setError] = useState<string | null>(getInitialError(urlError));
 
   async function handleGoogleLogin() {
     setLoading(true);
@@ -31,6 +38,7 @@ function LoginContent() {
           redirectTo,
           queryParams: {
             prompt: "select_account",
+            ...(ALLOWED_EMAIL_DOMAIN ? { hd: ALLOWED_EMAIL_DOMAIN } : {}),
           },
         },
       });
@@ -76,8 +84,12 @@ function LoginContent() {
               Welcome back
             </h2>
             <p className="mt-1.5 text-sm text-slate-600">
-              Use your Google account to continue. First-time students will be
-              prompted to register their full name and Student ID.
+              Sign in with your{" "}
+              <span className="font-mono font-medium text-slate-800">
+                @{ALLOWED_EMAIL_DOMAIN}
+              </span>{" "}
+              Google account. First-time students will be prompted to register
+              their full name and Student ID.
             </p>
           </div>
 

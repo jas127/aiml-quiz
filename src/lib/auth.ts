@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isAllowedEmail } from "@/lib/domain";
 import type { Profile } from "@/types/database";
 
 export async function getCurrentSession(): Promise<{
@@ -22,7 +23,7 @@ export async function getCurrentSession(): Promise<{
     error: authError,
   } = await supabase.auth.getUser();
 
-  if (authError || !user) {
+  if (authError || !user || !isAllowedEmail(user.email)) {
     return null;
   }
 

@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { isAllowedEmail } from "@/lib/domain";
 
 export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url);
@@ -15,13 +17,28 @@ export async function GET(request: Request) {
       } = await supabase.auth.getUser();
 
       if (user) {
+        // Server-side domain enforcement
+        if (!isAllowedEmail(user.email)) {
+          await supabase.auth.signOut();
+          try {
+            const admin = createAdminClient();
+            await admin.auth.admin.deleteUser(user.id);
+          } catch {
+            // Best-effort cleanup of rejected auth record
+          }
+          return NextResponse.redirect(
+            `${origin}/login?error=domain_not_allowed`
+          );
+        }
+
         const { data: profile } = await supabase
           .from("profiles")
           .select("role, profile_completed")
           .eq("id", user.id)
           .maybeSingle();
 
-        const safeNext = next.startsWith("/") && !next.startsWith("//") ? next : "/dashboard";
+        const safeNext =
+          next.startsWith("/") && !next.startsWith("//") ? next : "/dashboard";
 
         if (profile?.role === "admin") {
           const target = safeNext.startsWith("/admin") ? safeNext : "/admin";

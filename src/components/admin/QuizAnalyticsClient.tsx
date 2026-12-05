@@ -109,10 +109,13 @@ export function QuizAnalyticsClient({ quizId }: { quizId: string }) {
   const [search, setSearch] = useState("");
   const [reviewFilter, setReviewFilter] = useState<"pending" | "all">("pending");
 
-  // Per-item override inputs
+  // Per-item override inputs & bulk selection
   const [overrideMarks, setOverrideMarks] = useState<Record<string, string>>({});
   const [overrideFeedback, setOverrideFeedback] = useState<Record<string, string>>({});
   const [savingReviewId, setSavingReviewId] = useState<string | null>(null);
+  const [selectedReviewIds, setSelectedReviewIds] = useState<Set<string>>(new Set());
+  const [bulkApproving, setBulkApproving] = useState(false);
+  const [bulkBanner, setBulkBanner] = useState<string | null>(null);
 
   const loadAnalytics = useCallback(async () => {
     setLoading(true);
@@ -136,6 +139,7 @@ export function QuizAnalyticsClient({ quizId }: { quizId: string }) {
       }
       setOverrideMarks(initialMarks);
       setOverrideFeedback(initialFb);
+      setSelectedReviewIds(new Set());
       setLoading(false);
     } catch {
       setError("Network error while loading analytics.");
@@ -168,6 +172,65 @@ export function QuizAnalyticsClient({ quizId }: { quizId: string }) {
       }
     } finally {
       setSavingReviewId(null);
+    }
+  }
+
+  function toggleReviewSelection(answerId: string) {
+    setSelectedReviewIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(answerId)) {
+        next.delete(answerId);
+      } else {
+        next.add(answerId);
+      }
+      return next;
+    });
+  }
+
+  function toggleSelectAllVisible(visibleIds: string[]) {
+    setSelectedReviewIds((prev) => {
+      const allSelected =
+        visibleIds.length > 0 && visibleIds.every((id) => prev.has(id));
+      if (allSelected) {
+        const next = new Set(prev);
+        visibleIds.forEach((id) => next.delete(id));
+        return next;
+      }
+      const next = new Set(prev);
+      visibleIds.forEach((id) => next.add(id));
+      return next;
+    });
+  }
+
+  async function handleBulkApprove(targetIds: string[]) {
+    if (targetIds.length === 0 || bulkApproving) return;
+    setBulkApproving(true);
+    setBulkBanner(null);
+    try {
+      const items = targetIds.map((answerId) => ({
+        answer_id: answerId,
+        awarded_marks: Number(overrideMarks[answerId] ?? 0),
+        manual_feedback: overrideFeedback[answerId] ?? "",
+      }));
+
+      const res = await fetch("/api/admin/review/bulk", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items }),
+      });
+
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(json.error || "Bulk approval failed.");
+        return;
+      }
+
+      setBulkBanner(
+        `Approved ${json.updated_count} response${json.updated_count === 1 ? "" : "s"} and updated ${json.affected_attempts} student attempt${json.affected_attempts === 1 ? "" : "s"}.`
+      );
+      await loadAnalytics();
+    } finally {
+      setBulkApproving(false);
     }
   }
 
@@ -572,52 +635,136 @@ export function QuizAnalyticsClient({ quizId }: { quizId: string }) {
       )}
 
       {/* Tab 4: Manual Review Queue */}
-      {activeTab === "review" && (
-        <div className="space-y-4">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setReviewFilter("pending")}
-              className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                reviewFilter === "pending"
-                  ? "bg-amber-100 text-amber-900"
-                  : "bg-white border border-slate-200 text-slate-600"
-              }`}
-            >
-              Pending Review Only ({data.summary.pending_manual_reviews})
-            </button>
-            <button
-              type="button"
-              onClick={() => setReviewFilter("all")}
-              className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                reviewFilter === "all"
-                  ? "bg-oxford-100 text-oxford-900"
-                  : "bg-white border border-slate-200 text-slate-600"
-              }`}
-            >
-              All AI & Subjective Responses ({data.review_items.length})
-            </button>
-          </div>
+      {activeTab === "review" && (() => {
+        const visibleIds = visibleReviews.map((r) => r.answer_id);
+        const pendingIds = data.review_items
+          .filter((r) => r.needs_manual_review)
+          .map((r) => r.answer_id);
+        const selectedVisibleIds = visibleIds.filter((id) =>
+          selectedReviewIds.has(id)
+        );
+        const allVisibleSelected =
+          visibleIds.length > 0 && selectedVisibleIds.length === visibleIds.length;
 
-          {visibleReviews.length === 0 ? (
-            <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center">
-              <CheckCircle2 className="mx-auto h-7 w-7 text-emerald-600" />
-              <p className="mt-2 text-sm font-medium text-slate-800">
-                {reviewFilter === "pending"
-                  ? "All flagged responses have been reviewed."
-                  : "No subjective or AI-graded responses recorded yet."}
-              </p>
+        return (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setReviewFilter("pending")}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                    reviewFilter === "pending"
+                      ? "bg-amber-100 text-amber-900"
+                      : "bg-white border border-slate-200 text-slate-600"
+                  }`}
+                >
+                  Pending Review Only ({data.summary.pending_manual_reviews})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReviewFilter("all")}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                    reviewFilter === "all"
+                      ? "bg-oxford-100 text-oxford-900"
+                      : "bg-white border border-slate-200 text-slate-600"
+                  }`}
+                >
+                  All AI & Subjective Responses ({data.review_items.length})
+                </button>
+              </div>
+
+              {visibleReviews.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      onChange={() => toggleSelectAllVisible(visibleIds)}
+                      className="h-3.5 w-3.5 rounded text-oxford-700 focus:ring-oxford-600"
+                    />
+                    {allVisibleSelected ? "Deselect All" : `Select All (${visibleIds.length})`}
+                  </label>
+
+                  {selectedVisibleIds.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={bulkApproving}
+                      onClick={() => handleBulkApprove(selectedVisibleIds)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-oxford-800 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-oxford-700 disabled:opacity-60"
+                    >
+                      {bulkApproving ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                      )}
+                      Approve Selected ({selectedVisibleIds.length})
+                    </button>
+                  )}
+
+                  {pendingIds.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={bulkApproving}
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            `Approve all ${pendingIds.length} pending response(s) with their current marks?`
+                          )
+                        ) {
+                          handleBulkApprove(pendingIds);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Approve All Pending ({pendingIds.length})
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
-          ) : (
-            visibleReviews.map((item) => (
-              <div
-                key={item.answer_id}
-                className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-sm space-y-4"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-sm text-slate-900">
+
+            {bulkBanner && (
+              <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-800">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                <span>{bulkBanner}</span>
+              </div>
+            )}
+
+            {visibleReviews.length === 0 ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center">
+                <CheckCircle2 className="mx-auto h-7 w-7 text-emerald-600" />
+                <p className="mt-2 text-sm font-medium text-slate-800">
+                  {reviewFilter === "pending"
+                    ? "All flagged responses have been reviewed."
+                    : "No subjective or AI-graded responses recorded yet."}
+                </p>
+              </div>
+            ) : (
+              visibleReviews.map((item) => {
+                const isSelected = selectedReviewIds.has(item.answer_id);
+                return (
+                  <div
+                    key={item.answer_id}
+                    className={`rounded-2xl border bg-white p-6 shadow-sm space-y-4 transition ${
+                      isSelected
+                        ? "border-oxford-600 ring-1 ring-oxford-600/30"
+                        : "border-slate-200/90"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="flex items-start gap-3">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleReviewSelection(item.answer_id)}
+                          aria-label={`Select response from ${item.student_name}`}
+                          className="mt-1 h-4 w-4 cursor-pointer rounded text-oxford-700 focus:ring-oxford-600"
+                        />
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-sm text-slate-900">
                         {item.student_name}
                       </span>
                       <span className="font-mono text-xs text-slate-500">
@@ -654,6 +801,7 @@ export function QuizAnalyticsClient({ quizId }: { quizId: string }) {
                       )}
                     </p>
                   </div>
+                      </div>
                 </div>
 
                 <p className="text-sm font-medium text-slate-900">
@@ -751,10 +899,12 @@ export function QuizAnalyticsClient({ quizId }: { quizId: string }) {
                   </button>
                 </div>
               </div>
-            ))
-          )}
-        </div>
-      )}
+                );
+              })
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 }

@@ -687,19 +687,45 @@ export function QuizAnalyticsClient({ quizId }: { quizId: string }) {
                   </label>
 
                   {selectedVisibleIds.length > 0 && (
-                    <button
-                      type="button"
-                      disabled={bulkApproving}
-                      onClick={() => handleBulkApprove(selectedVisibleIds)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-oxford-800 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-oxford-700 disabled:opacity-60"
-                    >
-                      {bulkApproving ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                      )}
-                      Approve Selected ({selectedVisibleIds.length})
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        disabled={bulkApproving}
+                        onClick={() => {
+                          const maxById = new Map(
+                            data.review_items.map((r) => [
+                              r.answer_id,
+                              String(r.max_marks),
+                            ])
+                          );
+                          setOverrideMarks((prev) => {
+                            const next = { ...prev };
+                            for (const id of selectedVisibleIds) {
+                              const m = maxById.get(id);
+                              if (m !== undefined) next[id] = m;
+                            }
+                            return next;
+                          });
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                      >
+                        Set Selected to Full Marks
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={bulkApproving}
+                        onClick={() => handleBulkApprove(selectedVisibleIds)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-oxford-800 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-oxford-700 disabled:opacity-60"
+                      >
+                        {bulkApproving ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                        )}
+                        Approve Selected ({selectedVisibleIds.length})
+                      </button>
+                    </>
                   )}
 
                   {pendingIds.length > 0 && (

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireApiAdmin } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -104,10 +105,12 @@ export async function PATCH(request: Request) {
         })
         .eq("id", item.answer_id);
 
-      if (!updateError) {
-        updatedCount += 1;
-        affectedAttemptIds.add(ans.attempt_id);
+      if (updateError) {
+        throw new Error(updateError.message);
       }
+
+      updatedCount += 1;
+      affectedAttemptIds.add(ans.attempt_id);
     })
   );
 
@@ -117,6 +120,9 @@ export async function PATCH(request: Request) {
       recalculateAttemptTotals(attemptId)
     )
   );
+
+  revalidatePath("/dashboard");
+  revalidatePath("/admin");
 
   return NextResponse.json({
     updated_count: updatedCount,

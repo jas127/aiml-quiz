@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireApiAdmin } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -78,6 +79,9 @@ export async function PATCH(
   }
 
   const totals = await recalculateAttemptTotals(answer.attempt_id);
+
+  revalidatePath("/dashboard");
+  revalidatePath("/admin");
 
   return NextResponse.json({
     updated: true,

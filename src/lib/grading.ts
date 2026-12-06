@@ -548,10 +548,14 @@ export async function gradeAttemptServerSide(attemptId: string): Promise<{
  */
 export async function recalculateAttemptTotals(attemptId: string) {
   const admin = createAdminClient();
-  const { data: answers } = await admin
+  const { data: answers, error: fetchError } = await admin
     .from("attempt_answers")
     .select("awarded_marks, manual_override_marks, needs_manual_review")
     .eq("attempt_id", attemptId);
+
+  if (fetchError) {
+    throw new Error(`Failed to fetch answers for recalculation: ${fetchError.message}`);
+  }
 
   let total = 0;
   let needsReview = false;
@@ -567,13 +571,19 @@ export async function recalculateAttemptTotals(attemptId: string) {
   }
 
   const finalTotal = round2(total);
-  await admin
+  const { error: updateError } = await admin
     .from("attempts")
     .update({
+      status: "graded",
       total_score: finalTotal,
       needs_manual_review: needsReview,
     })
-    .eq("id", attemptId);
+    .eq("id", attemptId)
+    .neq("status", "in_progress");
+
+  if (updateError) {
+    throw new Error(`Failed to update attempt totals: ${updateError.message}`);
+  }
 
   return { total_score: finalTotal, needs_manual_review: needsReview };
 }

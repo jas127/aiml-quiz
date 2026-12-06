@@ -48,6 +48,14 @@ export function QuizForm({ mode, initialQuiz, onSaved }: QuizFormProps) {
   const [showResultsImmediately, setShowResultsImmediately] = useState(
     initialQuiz?.show_results_immediately ?? true
   );
+  const [resultsReleaseAt, setResultsReleaseAt] = useState(
+    initialQuiz?.results_release_at
+      ? toLocalDateTimeInputValue(initialQuiz.results_release_at)
+      : ""
+  );
+  const [showCorrectAnswers, setShowCorrectAnswers] = useState(
+    initialQuiz?.show_correct_answers ?? true
+  );
   const [isPublished, setIsPublished] = useState(
     initialQuiz?.is_published ?? false
   );
@@ -74,6 +82,10 @@ export function QuizForm({ mode, initialQuiz, onSaved }: QuizFormProps) {
       randomize_questions: randomizeQuestions,
       randomize_options: randomizeOptions,
       show_results_immediately: showResultsImmediately,
+      results_release_at: resultsReleaseAt
+        ? new Date(resultsReleaseAt).toISOString()
+        : null,
+      show_correct_answers: showCorrectAnswers,
       is_published: isPublished,
     };
 
@@ -267,9 +279,9 @@ export function QuizForm({ mode, initialQuiz, onSaved }: QuizFormProps) {
             className="mt-0.5 h-4 w-4 rounded text-oxford-700"
           />
           <span>
-            <strong className="block text-slate-900">Show Results After Submit</strong>
+            <strong className="block text-slate-900">Show Results Immediately</strong>
             <span className="text-xs text-slate-500">
-              Students see scores & feedback immediately upon submission.
+              Used only if no scheduled release date is set below.
             </span>
           </span>
         </label>
@@ -288,6 +300,77 @@ export function QuizForm({ mode, initialQuiz, onSaved }: QuizFormProps) {
             </span>
           </span>
         </label>
+      </div>
+
+      {/* Results & Answer Key Release Schedule */}
+      <div className="space-y-4 rounded-xl border border-oxford-100 bg-oxford-50/40 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-oxford-800">
+              Results & Answer Key Release
+            </h3>
+            <p className="mt-0.5 text-xs text-slate-600">
+              Control when students can see their detailed results and the
+              correct answers. You can change this anytime.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setResultsReleaseAt(closesAt);
+                setShowCorrectAnswers(true);
+              }}
+              className="rounded-lg border border-oxford-200 bg-white px-2.5 py-1 text-xs font-semibold text-oxford-800 hover:bg-oxford-50"
+            >
+              Set to Quiz Closing Time
+            </button>
+            {resultsReleaseAt && (
+              <button
+                type="button"
+                onClick={() => setResultsReleaseAt("")}
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50"
+              >
+                Clear Date
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2 items-center">
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700">
+              Release Results At (Optional)
+            </label>
+            <input
+              type="datetime-local"
+              value={resultsReleaseAt}
+              onChange={(e) => setResultsReleaseAt(e.target.value)}
+              className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 shadow-sm focus:border-oxford-600 focus:outline-none focus:ring-2 focus:ring-oxford-100"
+            />
+            <p className="mt-1 text-[11px] text-slate-500">
+              Before this time, students only see a submission confirmation.
+            </p>
+          </div>
+
+          <label className="flex items-start gap-2.5 text-sm text-slate-700 cursor-pointer rounded-xl border border-slate-200/80 bg-white p-3.5">
+            <input
+              type="checkbox"
+              checked={showCorrectAnswers}
+              onChange={(e) => setShowCorrectAnswers(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded text-oxford-700"
+            />
+            <span>
+              <strong className="block text-slate-900">
+                Reveal Correct Answers on Release
+              </strong>
+              <span className="text-xs text-slate-500">
+                Show the right MCQ options and expected text/code answers
+                alongside the student&apos;s response once results unlock.
+              </span>
+            </span>
+          </label>
+        </div>
       </div>
 
       {error && (

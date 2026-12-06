@@ -8,12 +8,25 @@ import {
   AlertCircle,
   Sparkles,
   Award,
+  Lock,
+  Calendar,
 } from "lucide-react";
 import { requireStudentOrAdminPage } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { Navbar } from "@/components/Navbar";
-import { formatDateTime, formatDuration, formatScore, QUESTION_TYPE_LABELS } from "@/lib/utils";
-import type { AttemptAnswer, Question, QuestionOption } from "@/types/database";
+import {
+  formatDateTime,
+  formatDuration,
+  formatScore,
+  isResultsReleasedForStudent,
+  QUESTION_TYPE_LABELS,
+} from "@/lib/utils";
+import type {
+  AttemptAnswer,
+  Question,
+  QuestionGradingKey,
+  QuestionOption,
+} from "@/types/database";
 
 export const dynamic = "force-dynamic";
 
@@ -58,8 +71,38 @@ export default async function QuizResultPage({
     notFound();
   }
 
+  const nowMs = Date.now();
+  const isAdmin = profile.role === "admin";
   const showDetailedResults =
-    profile.role === "admin" || Boolean(quiz.show_results_immediately);
+    isAdmin || isResultsReleasedForStudent(quiz, nowMs);
+  const canShowCorrectAnswers =
+    showDetailedResults &&
+    attempt.status !== "in_progress" &&
+    (isAdmin || Boolean(quiz.show_correct_answers));
+
+  // Only fetch answer keys on the server AFTER verifying release conditions.
+  // Never select grading_rubric here for student views.
+  const keyMap = new Map<
+    string,
+    Pick<
+      QuestionGradingKey,
+      "question_id" | "correct_option_ids" | "expected_answer" | "accepted_alternatives"
+    >
+  >();
+
+  if (canShowCorrectAnswers && (rawQuestions ?? []).length > 0) {
+    const qIds = (rawQuestions ?? []).map((q) => q.id);
+    const { data: keys } = await admin
+      .from("question_grading_keys")
+      .select(
+        "question_id, correct_option_ids, expected_answer, accepted_alternatives"
+      )
+      .in("question_id", qIds);
+
+    for (const k of keys ?? []) {
+      keyMap.set(k.question_id, k);
+    }
+  }
 
   const answerMap = new Map<string, AttemptAnswer>();
   for (const a of (rawAnswers ?? []) as AttemptAnswer[]) {
@@ -144,8 +187,16 @@ export default async function QuizResultPage({
                 </p>
               </div>
             ) : (
-              <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
-                Detailed scores will be published by your instructor.
+              <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900 max-w-xs">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <Lock className="h-3.5 w-3.5" />
+                  Results Scheduled
+                </div>
+                <p className="mt-1 text-amber-800">
+                  {quiz.results_release_at
+                    ? `Scores and answers will unlock on ${formatDateTime(quiz.results_release_at)}.`
+                    : "Detailed scores and answers will be released by your instructor."}
+                </p>
               </div>
             )}
           </div>
@@ -153,9 +204,18 @@ export default async function QuizResultPage({
           <div className="mt-6 flex flex-wrap gap-4 border-t border-slate-100 pt-5 text-xs text-slate-600">
             <span className="inline-flex items-center gap-1.5">
               <Clock className="h-4 w-4 text-slate-400" />
-              Time taken: <strong className="font-mono">{formatDuration(durationSeconds)}</strong>
+              Time taken:{" "}
+              <strong className="font-mono">
+                {formatDuration(durationSeconds)}
+              </strong>
             </span>
-            {attempt.needs_manual_review && (
+            {quiz.results_release_at && !showDetailedResults && (
+              <span className="inline-flex items-center gap-1.5 text-oxford-700 font-medium">
+                <Calendar className="h-4 w-4" />
+                Unlocks {formatDateTime(quiz.results_release_at)}
+              </span>
+            )}
+            {showDetailedResults && attempt.needs_manual_review && (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-0.5 font-medium text-amber-800">
                 <AlertCircle className="h-3.5 w-3.5" />
                 Some responses are queued for instructor manual review; your
@@ -165,15 +225,39 @@ export default async function QuizResultPage({
           </div>
         </section>
 
+        {/* Locked Notice */}
+        {!showDetailedResults && (
+          <section className="mt-8 rounded-2xl border border-slate-200/90 bg-white p-8 text-center shadow-sm">
+            <Lock className="mx-auto h-7 w-7 text-oxford-700" />
+            <h2 className="mt-3 font-serif text-xl font-medium text-slate-900">
+              Answers & Score Breakdown Are Not Yet Available
+            </h2>
+            <p className="mt-2 text-sm text-slate-600 max-w-lg mx-auto">
+              {quiz.results_release_at
+                ? `You can return to this page after ${formatDateTime(quiz.results_release_at)} to review your attempted answers${quiz.show_correct_answers ? " and the official correct answers" : ""}.`
+                : "Your responses have been safely recorded. Check back once your instructor releases the results."}
+            </p>
+          </section>
+        )}
+
         {/* Question-by-Question Breakdown */}
         {showDetailedResults && (
           <section className="mt-8 space-y-4">
-            <h2 className="font-serif text-2xl font-medium text-slate-900">
-              Response Breakdown
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-serif text-2xl font-medium text-slate-900">
+                Response Breakdown
+              </h2>
+              {canShowCorrectAnswers && (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Official Answer Key Shown
+                </span>
+              )}
+            </div>
 
             {orderedQuestions.map((q, idx) => {
               const ans = answerMap.get(q.id);
+              const key = keyMap.get(q.id);
               const awarded =
                 ans?.manual_override_marks !== null &&
                 ans?.manual_override_marks !== undefined
@@ -182,9 +266,9 @@ export default async function QuizResultPage({
               const isFull = awarded >= Number(q.marks);
               const isPartial = awarded > 0 && awarded < Number(q.marks);
 
-              const optMap = new Map<string, string>(
-                ((q.options ?? []) as QuestionOption[]).map((o) => [o.id, o.text])
-              );
+              const options = (q.options ?? []) as QuestionOption[];
+              const selectedSet = new Set(ans?.selected_option_ids ?? []);
+              const correctSet = new Set(key?.correct_option_ids ?? []);
 
               return (
                 <div
@@ -233,43 +317,131 @@ export default async function QuizResultPage({
                     {q.prompt}
                   </p>
 
-                  {/* Student's Submitted Response */}
-                  <div className="mt-4 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                      Your Response
-                    </p>
-                    {q.question_type === "single_choice" ||
-                    q.question_type === "multiple_select" ? (
-                      ans?.selected_option_ids &&
-                      ans.selected_option_ids.length > 0 ? (
-                        <ul className="mt-1.5 list-disc pl-5 text-sm text-slate-800 space-y-1">
-                          {ans.selected_option_ids.map((oid) => (
-                            <li key={oid}>{optMap.get(oid) ?? oid}</li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <p className="mt-1 text-sm italic text-slate-400">
-                          Unanswered
-                        </p>
-                      )
-                    ) : ans?.text_answer?.trim() ? (
-                      q.question_type === "code" ? (
-                        <pre className="mt-2 overflow-x-auto rounded-lg bg-slate-900 p-3 font-mono text-xs text-slate-100">
-                          <code>{ans.text_answer}</code>
-                        </pre>
-                      ) : (
-                        <p className="mt-1 whitespace-pre-wrap text-sm text-slate-800">
-                          {ans.text_answer}
-                        </p>
-                      )
-                    ) : (
-                      <p className="mt-1 text-sm italic text-slate-400">
-                        Unanswered
-                      </p>
-                    )}
-                  </div>
+                  {q.code_snippet && (
+                    <pre className="mt-3 overflow-x-auto rounded-xl bg-slate-950 p-3.5 font-mono text-xs text-slate-100">
+                      <code>{q.code_snippet}</code>
+                    </pre>
+                  )}
 
-                  {/* Grading Explanation / Instructor Feedback (Never leaks hidden rubric/key) */}
+                  {/* MCQ View: Student Choice + Official Correct Answer */}
+                  {q.question_type === "single_choice" ||
+                  q.question_type === "multiple_select" ? (
+                    <div className="mt-4 space-y-2">
+                      {options.map((opt, optIdx) => {
+                        const isPicked = selectedSet.has(opt.id);
+                        const isRight =
+                          canShowCorrectAnswers && correctSet.has(opt.id);
+
+                        let cardClass =
+                          "border-slate-200 bg-slate-50/40 text-slate-700";
+                        if (isRight && isPicked) {
+                          cardClass =
+                            "border-emerald-300 bg-emerald-50 text-emerald-950 font-medium";
+                        } else if (isRight) {
+                          cardClass =
+                            "border-emerald-300 bg-emerald-50/60 text-emerald-950";
+                        } else if (isPicked && canShowCorrectAnswers) {
+                          cardClass =
+                            "border-red-200 bg-red-50/70 text-red-950";
+                        } else if (isPicked) {
+                          cardClass =
+                            "border-oxford-300 bg-oxford-50/60 text-oxford-950 font-medium";
+                        }
+
+                        return (
+                          <div
+                            key={opt.id}
+                            className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-sm ${cardClass}`}
+                          >
+                            <div className="flex items-start gap-2.5">
+                              <span className="font-mono text-xs text-slate-400 mt-0.5">
+                                {String.fromCharCode(65 + optIdx)}.
+                              </span>
+                              <span>{opt.text}</span>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0 text-[11px] font-semibold">
+                              {isPicked && (
+                                <span
+                                  className={`rounded-full px-2 py-0.5 ${
+                                    canShowCorrectAnswers
+                                      ? isRight
+                                        ? "bg-emerald-100 text-emerald-800"
+                                        : "bg-red-100 text-red-800"
+                                      : "bg-oxford-100 text-oxford-800"
+                                  }`}
+                                >
+                                  Your Answer
+                                </span>
+                              )}
+                              {isRight && (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-emerald-800">
+                                  <CheckCircle2 className="h-3 w-3" />
+                                  Correct
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                      {selectedSet.size === 0 && (
+                        <p className="text-xs italic text-slate-400 pt-1">
+                          You left this question unanswered.
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    /* Text / Code View: Student Response + Expected Correct Answer */
+                    <div className="mt-4 space-y-3">
+                      <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                          Your Response
+                        </p>
+                        {ans?.text_answer?.trim() ? (
+                          q.question_type === "code" ? (
+                            <pre className="mt-2 overflow-x-auto rounded-lg bg-slate-900 p-3 font-mono text-xs text-slate-100">
+                              <code>{ans.text_answer}</code>
+                            </pre>
+                          ) : (
+                            <p className="mt-1 whitespace-pre-wrap text-sm text-slate-800">
+                              {ans.text_answer}
+                            </p>
+                          )
+                        ) : (
+                          <p className="mt-1 text-sm italic text-slate-400">
+                            Unanswered
+                          </p>
+                        )}
+                      </div>
+
+                      {canShowCorrectAnswers && key?.expected_answer && (
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5">
+                          <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-emerald-800">
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Correct / Reference Answer
+                          </p>
+                          {q.question_type === "code" ? (
+                            <pre className="mt-2 overflow-x-auto rounded-lg bg-slate-900 p-3 font-mono text-xs text-emerald-200">
+                              <code>{key.expected_answer}</code>
+                            </pre>
+                          ) : (
+                            <p className="mt-1 whitespace-pre-wrap text-sm text-emerald-950">
+                              {key.expected_answer}
+                            </p>
+                          )}
+                          {key.accepted_alternatives &&
+                            key.accepted_alternatives.length > 0 && (
+                              <p className="mt-2 text-xs text-emerald-800">
+                                <strong>Also accepted:</strong>{" "}
+                                {key.accepted_alternatives.join(" · ")}
+                              </p>
+                            )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Grading Explanation / Instructor Feedback */}
                   {(ans?.manual_feedback || ans?.ai_explanation) && (
                     <div className="mt-3 flex items-start gap-2 rounded-lg bg-oxford-50/50 px-3.5 py-2.5 text-xs text-slate-700">
                       <Sparkles className="h-3.5 w-3.5 shrink-0 text-oxford-700 mt-0.5" />

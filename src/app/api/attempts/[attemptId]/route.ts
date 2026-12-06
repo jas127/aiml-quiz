@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireApiUser } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { gradeAttemptServerSide } from "@/lib/grading";
+import { isResultsReleasedForStudent } from "@/lib/utils";
 import type { AttemptAnswer, Question, QuestionOption } from "@/types/database";
 
 export async function GET(
@@ -68,7 +69,7 @@ export async function GET(
       admin
         .from("quizzes")
         .select(
-          "id, title, description, instructions, opens_at, closes_at, duration_minutes, total_marks, negative_marking_enabled, negative_marking_ratio, show_results_immediately"
+          "id, title, description, instructions, opens_at, closes_at, duration_minutes, total_marks, negative_marking_enabled, negative_marking_ratio, show_results_immediately, results_release_at, show_correct_answers"
         )
         .eq("id", currentAttempt.quiz_id)
         .single(),
@@ -122,7 +123,8 @@ export async function GET(
   // Sanitize answers for students (never leak internal grading keys/rubrics)
   const isFinal = currentAttempt.status === "graded";
   const showResults =
-    session.profile.role === "admin" || Boolean(quiz?.show_results_immediately);
+    session.profile.role === "admin" ||
+    (quiz ? isResultsReleasedForStudent(quiz, serverNowMs) : false);
 
   const safeAnswers = ((rawAnswers ?? []) as AttemptAnswer[]).map((a) => ({
     question_id: a.question_id,

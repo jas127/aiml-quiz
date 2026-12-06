@@ -17,6 +17,8 @@ const quizUpdateSchema = z.object({
   randomize_questions: z.boolean().optional(),
   randomize_options: z.boolean().optional(),
   show_results_immediately: z.boolean().optional(),
+  results_release_at: z.string().datetime({ offset: true }).nullable().optional(),
+  show_correct_answers: z.boolean().optional(),
 });
 
 export async function GET(

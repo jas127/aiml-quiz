@@ -63,3 +63,25 @@ export const QUESTION_TYPE_LABELS: Record<string, string> = {
   descriptive_text: "Descriptive Answer",
   code: "Code / Technical",
 };
+
+/**
+ * Determines whether a student is allowed to view detailed results for a quiz
+ * at the given server timestamp.
+ * - If `results_release_at` is set, results unlock at that exact server time.
+ * - Otherwise, falls back to `show_results_immediately`.
+ */
+export function isResultsReleasedForStudent(
+  quiz: {
+    show_results_immediately?: boolean | null;
+    results_release_at?: string | null;
+  },
+  nowMs: number = Date.now()
+): boolean {
+  if (quiz.results_release_at) {
+    const releaseMs = new Date(quiz.results_release_at).getTime();
+    if (!Number.isNaN(releaseMs)) {
+      return nowMs >= releaseMs;
+    }
+  }
+  return Boolean(quiz.show_results_immediately);
+}

@@ -59,6 +59,8 @@ export interface Quiz {
   randomize_questions: boolean;
   randomize_options: boolean;
   show_results_immediately: boolean;
+  results_release_at: string | null;
+  show_correct_answers: boolean;
   created_by: string | null;
   created_at: string;
   updated_at: string;

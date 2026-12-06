@@ -12,7 +12,11 @@ import {
 import { requireStudentOrAdminPage } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { Navbar } from "@/components/Navbar";
-import { formatDateTime, formatScore } from "@/lib/utils";
+import {
+  formatDateTime,
+  formatScore,
+  isResultsReleasedForStudent,
+} from "@/lib/utils";
 import type { Attempt, Quiz } from "@/types/database";
 
 export const dynamic = "force-dynamic";
@@ -271,26 +275,46 @@ export default async function StudentDashboardPage() {
 
                       <div className="flex items-center gap-4">
                         {att ? (
-                          <>
-                            {quiz.show_results_immediately && (
-                              <div className="text-right">
-                                <span className="block text-[11px] uppercase tracking-wider text-slate-400">
-                                  Score
-                                </span>
-                                <span className="font-mono text-sm font-semibold text-slate-900">
-                                  {formatScore(att.total_score)} /{" "}
-                                  {formatScore(att.max_score || quiz.total_marks)}
-                                </span>
-                              </div>
-                            )}
-                            <Link
-                              href={`/quiz/${quiz.id}/result/${att.id}`}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 transition hover:bg-slate-50"
-                            >
-                              <Award className="h-3.5 w-3.5 text-oxford-700" />
-                              View Result
-                            </Link>
-                          </>
+                          (() => {
+                            const resultsReleased =
+                              profile.role === "admin" ||
+                              isResultsReleasedForStudent(quiz, nowMs);
+                            return (
+                              <>
+                                {resultsReleased ? (
+                                  <div className="text-right">
+                                    <span className="block text-[11px] uppercase tracking-wider text-slate-400">
+                                      Score
+                                    </span>
+                                    <span className="font-mono text-sm font-semibold text-slate-900">
+                                      {formatScore(att.total_score)} /{" "}
+                                      {formatScore(att.max_score || quiz.total_marks)}
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <div className="text-right">
+                                    <span className="block text-[11px] uppercase tracking-wider text-slate-400">
+                                      Results
+                                    </span>
+                                    <span className="text-xs font-medium text-amber-700">
+                                      {quiz.results_release_at
+                                        ? `Unlocks ${formatDateTime(quiz.results_release_at)}`
+                                        : "Pending release"}
+                                    </span>
+                                  </div>
+                                )}
+                                <Link
+                                  href={`/quiz/${quiz.id}/result/${att.id}`}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 transition hover:bg-slate-50"
+                                >
+                                  <Award className="h-3.5 w-3.5 text-oxford-700" />
+                                  {resultsReleased && quiz.show_correct_answers
+                                    ? "View Result & Answers"
+                                    : "View Result"}
+                                </Link>
+                              </>
+                            );
+                          })()
                         ) : (
                           <span className="text-xs text-slate-400">
                             Not attempted

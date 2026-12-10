@@ -122,7 +122,19 @@ export default async function QuizResultPage({
       : ((rawQuestions ?? []) as Question[]);
 
   const maxScore = Number(attempt.max_score || quiz.total_marks || 0);
-  const totalScore = Number(attempt.total_score || 0);
+  // Compute live total score from attempt_answers so manual edits always reflect immediately
+  const hasGradedAnswers = (rawAnswers ?? []).length > 0;
+  const liveSum = orderedQuestions.reduce((acc, q) => {
+    const ans = answerMap.get(q.id);
+    const m =
+      ans?.awarded_marks !== null && ans?.awarded_marks !== undefined
+        ? Number(ans.awarded_marks)
+        : Number(ans?.manual_override_marks ?? 0);
+    return acc + m;
+  }, 0);
+  const totalScore = hasGradedAnswers
+    ? Math.round(liveSum * 100) / 100
+    : Number(attempt.total_score || 0);
   const percentage =
     maxScore > 0 ? Math.round((totalScore / maxScore) * 1000) / 10 : 0;
 
@@ -259,10 +271,12 @@ export default async function QuizResultPage({
               const ans = answerMap.get(q.id);
               const key = keyMap.get(q.id);
               const awarded =
-                ans?.manual_override_marks !== null &&
-                ans?.manual_override_marks !== undefined
-                  ? Number(ans.manual_override_marks)
-                  : Number(ans?.awarded_marks ?? 0);
+                ans?.awarded_marks !== null && ans?.awarded_marks !== undefined
+                  ? Number(ans.awarded_marks)
+                  : Number(ans?.manual_override_marks ?? 0);
+              const isManuallyReviewed =
+                ans?.grading_method === "manual_override" ||
+                Boolean(ans?.reviewed_at);
               const isFull = awarded >= Number(q.marks);
               const isPartial = awarded > 0 && awarded < Number(q.marks);
 
@@ -285,7 +299,12 @@ export default async function QuizResultPage({
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {isManuallyReviewed && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700">
+                          Manually Reviewed
+                        </span>
+                      )}
                       {ans?.needs_manual_review ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
                           <AlertCircle className="h-3.5 w-3.5" />
@@ -414,30 +433,45 @@ export default async function QuizResultPage({
                         )}
                       </div>
 
-                      {canShowCorrectAnswers && key?.expected_answer && (
-                        <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5">
-                          <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-emerald-800">
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            Correct / Reference Answer
-                          </p>
-                          {q.question_type === "code" ? (
-                            <pre className="mt-2 overflow-x-auto rounded-lg bg-slate-900 p-3 font-mono text-xs text-emerald-200">
-                              <code>{key.expected_answer}</code>
-                            </pre>
-                          ) : (
-                            <p className="mt-1 whitespace-pre-wrap text-sm text-emerald-950">
-                              {key.expected_answer}
+                      {canShowCorrectAnswers &&
+                        (key?.expected_answer ||
+                          (key?.accepted_alternatives &&
+                            key.accepted_alternatives.length > 0)) && (
+                          <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5">
+                            <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-emerald-800">
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Accepted / Correct Answer
                             </p>
-                          )}
-                          {key.accepted_alternatives &&
-                            key.accepted_alternatives.length > 0 && (
-                              <p className="mt-2 text-xs text-emerald-800">
-                                <strong>Also accepted:</strong>{" "}
-                                {key.accepted_alternatives.join(" · ")}
-                              </p>
-                            )}
-                        </div>
-                      )}
+                            {key?.expected_answer &&
+                              (q.question_type === "code" ? (
+                                <pre className="mt-2 overflow-x-auto rounded-lg bg-slate-900 p-3 font-mono text-xs text-emerald-200">
+                                  <code>{key.expected_answer}</code>
+                                </pre>
+                              ) : (
+                                <p className="mt-1 whitespace-pre-wrap text-sm text-emerald-950">
+                                  {key.expected_answer}
+                                </p>
+                              ))}
+                            {key?.accepted_alternatives &&
+                              key.accepted_alternatives.length > 0 && (
+                                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-emerald-800">
+                                  <strong className="mr-1">
+                                    {key?.expected_answer
+                                      ? "Also accepted:"
+                                      : "Accepted answers:"}
+                                  </strong>
+                                  {key.accepted_alternatives.map((alt, i) => (
+                                    <span
+                                      key={i}
+                                      className="rounded-md border border-emerald-200 bg-white/80 px-2 py-0.5 font-mono text-[11px] text-emerald-900"
+                                    >
+                                      {alt}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                          </div>
+                        )}
                     </div>
                   )}
 

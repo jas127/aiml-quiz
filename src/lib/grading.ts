@@ -561,9 +561,9 @@ export async function recalculateAttemptTotals(attemptId: string) {
   let needsReview = false;
   for (const a of answers ?? []) {
     const marks =
-      a.manual_override_marks !== null && a.manual_override_marks !== undefined
-        ? Number(a.manual_override_marks)
-        : Number(a.awarded_marks ?? 0);
+      a.awarded_marks !== null && a.awarded_marks !== undefined
+        ? Number(a.awarded_marks)
+        : Number(a.manual_override_marks ?? 0);
     total += marks;
     if (a.needs_manual_review) {
       needsReview = true;

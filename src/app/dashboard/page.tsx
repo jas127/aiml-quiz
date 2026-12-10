@@ -35,8 +35,33 @@ export default async function StudentDashboardPage() {
   ]);
 
   const attemptByQuiz = new Map<string, Attempt>();
+  const attemptIds: string[] = [];
   for (const att of (attempts ?? []) as Attempt[]) {
     attemptByQuiz.set(att.quiz_id, att);
+    if (att.status !== "in_progress") {
+      attemptIds.push(att.id);
+    }
+  }
+
+  // Compute live scores from attempt_answers so manual edits always reflect immediately
+  const liveScoreByAttempt = new Map<string, number>();
+  if (attemptIds.length > 0) {
+    const { data: allAnswers } = await admin
+      .from("attempt_answers")
+      .select("attempt_id, awarded_marks, manual_override_marks")
+      .in("attempt_id", attemptIds);
+
+    for (const ans of allAnswers ?? []) {
+      const m =
+        ans.awarded_marks !== null && ans.awarded_marks !== undefined
+          ? Number(ans.awarded_marks)
+          : Number(ans.manual_override_marks ?? 0);
+      liveScoreByAttempt.set(
+        ans.attempt_id,
+        Math.round(((liveScoreByAttempt.get(ans.attempt_id) ?? 0) + m) * 100) /
+          100
+      );
+    }
   }
 
   const nowMs = Date.now();
@@ -287,7 +312,12 @@ export default async function StudentDashboardPage() {
                                       Score
                                     </span>
                                     <span className="font-mono text-sm font-semibold text-slate-900">
-                                      {formatScore(att.total_score)} /{" "}
+                                      {formatScore(
+                                        liveScoreByAttempt.has(att.id)
+                                          ? liveScoreByAttempt.get(att.id)
+                                          : att.total_score
+                                      )}{" "}
+                                      /{" "}
                                       {formatScore(att.max_score || quiz.total_marks)}
                                     </span>
                                   </div>

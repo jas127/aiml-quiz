@@ -107,8 +107,21 @@ export async function GET(
           )
         )
       : null;
+    const attemptAns = answersByAttempt.get(att.id) ?? [];
+    const liveTotal =
+      attemptAns.length > 0
+        ? Math.round(
+            attemptAns.reduce((sum, a) => {
+              const m =
+                a.awarded_marks !== null && a.awarded_marks !== undefined
+                  ? Number(a.awarded_marks)
+                  : Number(a.manual_override_marks ?? 0);
+              return sum + m;
+            }, 0) * 100
+          ) / 100
+        : Number(att.total_score || 0);
     const maxScore = Number(att.max_score || quiz.total_marks || 0);
-    const totalScore = Number(att.total_score || 0);
+    const totalScore = liveTotal;
     const percentage =
       maxScore > 0 ? Math.round((totalScore / maxScore) * 10000) / 100 : 0;
 
@@ -215,10 +228,9 @@ export async function GET(
         accepted_alternatives: key?.accepted_alternatives ?? [],
         grading_rubric: key?.grading_rubric ?? "",
         awarded_marks:
-          ans.manual_override_marks !== null &&
-          ans.manual_override_marks !== undefined
-            ? Number(ans.manual_override_marks)
-            : Number(ans.awarded_marks ?? 0),
+          ans.awarded_marks !== null && ans.awarded_marks !== undefined
+            ? Number(ans.awarded_marks)
+            : Number(ans.manual_override_marks ?? 0),
         grading_method: ans.grading_method,
         ai_confidence: ans.ai_confidence,
         ai_explanation: ans.ai_explanation,

@@ -124,7 +124,92 @@ export function QuizEditorClient({
   const [modalError, setModalError] = useState<string | null>(null);
   const [togglingPublish, setTogglingPublish] = useState(false);
 
+  // Multi-select for bulk AI evaluation toggling
+  const [selectedQuestionIds, setSelectedQuestionIds] = useState<Set<string>>(
+    new Set()
+  );
+  const [updatingAi, setUpdatingAi] = useState(false);
+  const [aiBanner, setAiBanner] = useState<string | null>(null);
+
   const totalMarks = questions.reduce((sum, q) => sum + Number(q.marks), 0);
+  const aiEligibleQuestions = questions.filter(
+    (q) =>
+      q.question_type !== "single_choice" &&
+      q.question_type !== "multiple_select"
+  );
+
+  function toggleQuestionSelect(id: string) {
+    setSelectedQuestionIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleSelectAllEligible() {
+    const eligibleIds = aiEligibleQuestions.map((q) => q.id);
+    const allSelected =
+      eligibleIds.length > 0 &&
+      eligibleIds.every((id) => selectedQuestionIds.has(id));
+    if (allSelected) {
+      setSelectedQuestionIds(new Set());
+    } else {
+      setSelectedQuestionIds(new Set(eligibleIds));
+    }
+  }
+
+  async function handleBulkAiToggle(
+    targetIds: string[],
+    enable: boolean
+  ) {
+    if (targetIds.length === 0 || updatingAi) return;
+    setUpdatingAi(true);
+    setAiBanner(null);
+    try {
+      const res = await fetch(`/api/admin/quizzes/${quiz.id}/questions/bulk-ai`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question_ids: targetIds,
+          ai_grading_enabled: enable,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(json.error || "Failed to update AI evaluation settings.");
+        return;
+      }
+
+      const updatedSet = new Set<string>(json.question_ids ?? targetIds);
+      setQuestions((prev) =>
+        prev.map((q) =>
+          updatedSet.has(q.id)
+            ? {
+                ...q,
+                grading_key: {
+                  question_id: q.id,
+                  correct_option_ids: q.grading_key?.correct_option_ids ?? [],
+                  expected_answer: q.grading_key?.expected_answer ?? null,
+                  accepted_alternatives:
+                    q.grading_key?.accepted_alternatives ?? [],
+                  grading_rubric: q.grading_key?.grading_rubric ?? null,
+                  ai_grading_enabled: enable,
+                  updated_at: new Date().toISOString(),
+                },
+              }
+            : q
+        )
+      );
+      setSelectedQuestionIds(new Set());
+      setAiBanner(
+        `${enable ? "Enabled" : "Disabled"} AI semantic evaluation for ${json.updated_count} question${json.updated_count === 1 ? "" : "s"}.`
+      );
+      router.refresh();
+    } finally {
+      setUpdatingAi(false);
+    }
+  }
 
   async function handleTogglePublish() {
     setTogglingPublish(true);
@@ -386,7 +471,7 @@ export function QuizEditorClient({
       {/* Questions Tab */}
       {activeTab === "questions" && (
         <div className="mt-6 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-slate-500">
               Answer keys and grading rubrics are stored in an Admin-only table
               and never transmitted to student browsers.
@@ -400,6 +485,68 @@ export function QuizEditorClient({
               Add Question
             </button>
           </div>
+
+          {/* Bulk AI Evaluation Selection Bar */}
+          {aiEligibleQuestions.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-100 bg-indigo-50/50 px-4 py-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={
+                      aiEligibleQuestions.length > 0 &&
+                      aiEligibleQuestions.every((q) =>
+                        selectedQuestionIds.has(q.id)
+                      )
+                    }
+                    onChange={toggleSelectAllEligible}
+                    className="h-4 w-4 rounded text-indigo-700 focus:ring-indigo-600"
+                  />
+                  Select All Subjective / Code Questions ({aiEligibleQuestions.length})
+                </label>
+                {selectedQuestionIds.size > 0 && (
+                  <span className="font-mono text-xs font-semibold text-indigo-800">
+                    {selectedQuestionIds.size} selected
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={selectedQuestionIds.size === 0 || updatingAi}
+                  onClick={() =>
+                    handleBulkAiToggle(Array.from(selectedQuestionIds), true)
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-800 disabled:opacity-40"
+                >
+                  {updatingAi ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  Enable AI Evaluation
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedQuestionIds.size === 0 || updatingAi}
+                  onClick={() =>
+                    handleBulkAiToggle(Array.from(selectedQuestionIds), false)
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Disable AI Evaluation
+                </button>
+              </div>
+            </div>
+          )}
+
+          {aiBanner && (
+            <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-800">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+              <span>{aiBanner}</span>
+            </div>
+          )}
 
           {questions.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center">
@@ -416,13 +563,33 @@ export function QuizEditorClient({
               </button>
             </div>
           ) : (
-            questions.map((q, idx) => (
+            questions.map((q, idx) => {
+              const isAiEligible =
+                q.question_type !== "single_choice" &&
+                q.question_type !== "multiple_select";
+              const isSelected = selectedQuestionIds.has(q.id);
+              const aiEnabled = Boolean(q.grading_key?.ai_grading_enabled);
+
+              return (
               <div
                 key={q.id}
-                className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm"
+                className={`rounded-2xl border bg-white p-5 shadow-sm transition ${
+                  isSelected
+                    ? "border-indigo-500 ring-1 ring-indigo-500/30"
+                    : "border-slate-200/90"
+                }`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2">
+                    {isAiEligible && (
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleQuestionSelect(q.id)}
+                        aria-label={`Select Q${idx + 1} for AI evaluation`}
+                        className="h-4 w-4 cursor-pointer rounded text-indigo-700 focus:ring-indigo-600"
+                      />
+                    )}
                     <span className="inline-flex h-7 min-w-[1.75rem] items-center justify-center rounded-md bg-slate-900 px-2 font-mono text-xs font-semibold text-white">
                       Q{idx + 1}
                     </span>
@@ -437,14 +604,22 @@ export function QuizEditorClient({
                         Partial credit
                       </span>
                     )}
-                    {q.grading_key?.ai_grading_enabled &&
-                      q.question_type !== "single_choice" &&
-                      q.question_type !== "multiple_select" && (
-                        <span className="inline-flex items-center gap-1 rounded bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700">
-                          <Sparkles className="h-3 w-3" />
-                          AI Semantic Grading
-                        </span>
-                      )}
+                    {isAiEligible && (
+                      <button
+                        type="button"
+                        disabled={updatingAi}
+                        onClick={() => handleBulkAiToggle([q.id], !aiEnabled)}
+                        title="Click to toggle AI semantic grading for this question"
+                        className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold transition ${
+                          aiEnabled
+                            ? "bg-indigo-100 text-indigo-800 hover:bg-indigo-200"
+                            : "bg-slate-100 text-slate-500 hover:bg-slate-200"
+                        }`}
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        {aiEnabled ? "AI Evaluation: ON" : "AI Evaluation: OFF"}
+                      </button>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-1">
@@ -539,7 +714,8 @@ export function QuizEditorClient({
                   </div>
                 )}
               </div>
-            ))
+              );
+            })
           )}
         </div>
       )}

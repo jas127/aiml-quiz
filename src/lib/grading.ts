@@ -279,23 +279,64 @@ function extractJsonObject(rawText: string): unknown {
   }
 }
 
-async function callLlmGrader(
+interface LlmEndpointConfig {
+  provider: string;
+  apiKey: string;
+  model: string;
+  baseUrl?: string;
+}
+
+function getConfiguredLlmEndpoints(): LlmEndpointConfig[] {
+  const endpoints: LlmEndpointConfig[] = [];
+
+  if (process.env.AI_API_KEY?.trim()) {
+    const provider = (process.env.AI_PROVIDER ?? "gemini").toLowerCase();
+    endpoints.push({
+      provider,
+      apiKey: process.env.AI_API_KEY.trim(),
+      model:
+        process.env.AI_MODEL?.trim() ||
+        (provider === "gemini" ? "gemini-2.5-flash" : "gpt-4o-mini"),
+      baseUrl: process.env.AI_BASE_URL?.trim(),
+    });
+  }
+
+  if (process.env.AI_BACKUP_API_KEY?.trim()) {
+    const provider = (
+      process.env.AI_BACKUP_PROVIDER ??
+      process.env.AI_PROVIDER ??
+      "openai"
+    ).toLowerCase();
+    endpoints.push({
+      provider,
+      apiKey: process.env.AI_BACKUP_API_KEY.trim(),
+      model:
+        process.env.AI_BACKUP_MODEL?.trim() ||
+        (provider === "gemini" ? "gemini-2.5-flash" : "gpt-4o-mini"),
+      baseUrl: process.env.AI_BACKUP_BASE_URL?.trim(),
+    });
+  }
+
+  return endpoints;
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function callSingleLlmEndpoint(
+  cfg: LlmEndpointConfig,
   systemPrompt: string,
   userPrompt: string
-): Promise<z.infer<typeof aiResponseSchema> | null> {
-  const apiKey = process.env.AI_API_KEY;
-  if (!apiKey) return null;
-
-  const provider = (process.env.AI_PROVIDER ?? "gemini").toLowerCase();
+): Promise<{ result: z.infer<typeof aiResponseSchema> | null; retryable: boolean }> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 20000);
+  const timeout = setTimeout(() => controller.abort(), 18000);
 
   try {
     let rawContent = "";
 
-    if (provider === "gemini") {
-      const model = process.env.AI_MODEL || "gemini-2.5-flash";
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    if (cfg.provider === "gemini") {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`;
 
       const res = await fetch(url, {
         method: "POST",
@@ -319,25 +360,28 @@ async function callLlmGrader(
       });
 
       if (!res.ok) {
+        const retryable = res.status === 429 || res.status >= 500;
         console.error("Gemini grading error:", res.status, await res.text());
-        return null;
+        return { result: null, retryable };
       }
 
       const data = await res.json();
       rawContent = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
     } else {
-      const baseUrl = (process.env.AI_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, "");
-      const model = process.env.AI_MODEL || "gpt-4o-mini";
+      const baseUrl = (cfg.baseUrl || "https://api.openai.com/v1").replace(
+        /\/$/,
+        ""
+      );
 
       const res = await fetch(`${baseUrl}/chat/completions`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
+          Authorization: `Bearer ${cfg.apiKey}`,
         },
         signal: controller.signal,
         body: JSON.stringify({
-          model,
+          model: cfg.model,
           temperature: 0.1,
           response_format: { type: "json_object" },
           messages: [
@@ -348,28 +392,56 @@ async function callLlmGrader(
       });
 
       if (!res.ok) {
+        const retryable = res.status === 429 || res.status >= 500;
         console.error("OpenAI grading error:", res.status, await res.text());
-        return null;
+        return { result: null, retryable };
       }
 
       const data = await res.json();
       rawContent = data?.choices?.[0]?.message?.content ?? "";
     }
 
-    if (!rawContent) return null;
+    if (!rawContent) return { result: null, retryable: false };
     const parsedJson = extractJsonObject(rawContent);
     const validated = aiResponseSchema.safeParse(parsedJson);
     if (!validated.success) {
       console.error("AI response schema validation failed:", validated.error.flatten());
-      return null;
+      return { result: null, retryable: false };
     }
-    return validated.data;
+    return { result: validated.data, retryable: false };
   } catch (err) {
     console.error("AI grading call failed:", err);
-    return null;
+    return { result: null, retryable: true };
   } finally {
     clearTimeout(timeout);
   }
+}
+
+async function callLlmGrader(
+  systemPrompt: string,
+  userPrompt: string
+): Promise<z.infer<typeof aiResponseSchema> | null> {
+  const endpoints = getConfiguredLlmEndpoints();
+  if (endpoints.length === 0) return null;
+
+  for (const endpoint of endpoints) {
+    // Up to 2 retries with jittered backoff on 429/5xx before failing over to backup provider
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { result, retryable } = await callSingleLlmEndpoint(
+        endpoint,
+        systemPrompt,
+        userPrompt
+      );
+      if (result) return result;
+      if (!retryable) break;
+      if (attempt < 2) {
+        const delayMs = 600 * Math.pow(2, attempt) + Math.floor(Math.random() * 400);
+        await sleep(delayMs);
+      }
+    }
+  }
+
+  return null;
 }
 
 export async function gradeTextOrCodeQuestion(
@@ -416,8 +488,11 @@ export async function gradeTextOrCodeQuestion(
     };
   }
 
-  // Stage 3: AI Semantic Evaluation
-  if (key.ai_grading_enabled && process.env.AI_API_KEY) {
+  // Stage 3: AI Semantic Evaluation (supports primary + backup provider with backoff)
+  if (
+    key.ai_grading_enabled &&
+    (process.env.AI_API_KEY || process.env.AI_BACKUP_API_KEY)
+  ) {
     const { system, user } = buildAiEvaluationPrompt(question, key, trimmed);
     const aiResult = await callLlmGrader(system, user);
 
@@ -519,42 +594,64 @@ export async function gradeAttemptServerSide(attemptId: string): Promise<{
   let maxScore = 0;
   let anyNeedsManualReview = false;
 
-  const evaluations = await Promise.all(
-    (questions as Question[]).map(async (q) => {
-      const existing = answerMap.get(q.id);
-      const key = keyMap.get(q.id) ?? null;
+  // Grade in bounded batches of 3 to avoid tripping LLM rate limits during cohort bursts
+  const typedQuestions = questions as Question[];
+  const evaluations: Array<{
+    question: Question;
+    existing: AttemptAnswer | undefined;
+    result: EvaluatedAnswerResult;
+  }> = [];
 
-      // Preserve existing manual overrides if re-grading
-      if (existing?.grading_method === "manual_override" && existing.manual_override_marks !== null) {
-        return {
-          question: q,
-          existing,
-          result: {
-            awarded_marks: Number(existing.manual_override_marks),
-            is_correct: Number(existing.manual_override_marks) >= Number(q.marks),
-            grading_method: "manual_override" as GradingMethod,
-            ai_confidence: existing.ai_confidence,
-            ai_explanation: existing.ai_explanation,
-            needs_manual_review: false,
-          },
-        };
-      }
+  for (let i = 0; i < typedQuestions.length; i += 3) {
+    const batch = typedQuestions.slice(i, i + 3);
+    const batchResults = await Promise.all(
+      batch.map(async (q) => {
+        const existing = answerMap.get(q.id);
+        const key = keyMap.get(q.id) ?? null;
 
-      let result: EvaluatedAnswerResult;
-      if (q.question_type === "single_choice" || q.question_type === "multiple_select") {
-        result = gradeObjectiveQuestion(
-          quiz as Quiz,
-          q,
-          key,
-          existing?.selected_option_ids ?? []
-        );
-      } else {
-        result = await gradeTextOrCodeQuestion(q, key, existing?.text_answer ?? null);
-      }
+        // Preserve existing manual overrides if re-grading
+        if (
+          existing?.grading_method === "manual_override" &&
+          existing.manual_override_marks !== null
+        ) {
+          return {
+            question: q,
+            existing,
+            result: {
+              awarded_marks: Number(existing.manual_override_marks),
+              is_correct: Number(existing.manual_override_marks) >= Number(q.marks),
+              grading_method: "manual_override" as GradingMethod,
+              ai_confidence: existing.ai_confidence,
+              ai_explanation: existing.ai_explanation,
+              needs_manual_review: false,
+            },
+          };
+        }
 
-      return { question: q, existing, result };
-    })
-  );
+        let result: EvaluatedAnswerResult;
+        if (
+          q.question_type === "single_choice" ||
+          q.question_type === "multiple_select"
+        ) {
+          result = gradeObjectiveQuestion(
+            quiz as Quiz,
+            q,
+            key,
+            existing?.selected_option_ids ?? []
+          );
+        } else {
+          result = await gradeTextOrCodeQuestion(
+            q,
+            key,
+            existing?.text_answer ?? null
+          );
+        }
+
+        return { question: q, existing, result };
+      })
+    );
+    evaluations.push(...batchResults);
+  }
 
   for (const { question, existing, result } of evaluations) {
     maxScore += Number(question.marks);

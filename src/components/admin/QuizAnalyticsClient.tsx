@@ -243,22 +243,30 @@ export function QuizAnalyticsClient({
     }
   }
 
-  async function handleAutoRegradePending() {
+  async function handleAutoRegradePending(mode: "formatting" | "ai" = "formatting") {
     if (autoRegrading) return;
     setAutoRegrading(true);
     setBulkBanner(null);
     try {
       const res = await fetch(`/api/admin/quizzes/${quizId}/regrade-pending`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode, limit: 20 }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
         alert(json.error || "Auto-regrade failed.");
         return;
       }
-      setBulkBanner(
-        `Auto-matched ${json.auto_matched_count} of ${json.checked_count} pending response${json.checked_count === 1 ? "" : "s"} (spacing/formatting normalized) and updated ${json.affected_attempts} student attempt${json.affected_attempts === 1 ? "" : "s"}. ${json.remaining_pending_count} remaining for manual review.`
-      );
+      if (mode === "ai") {
+        setBulkBanner(
+          `AI evaluated ${json.auto_matched_count} of ${json.checked_count} pending response${json.checked_count === 1 ? "" : "s"} (${json.cleared_count ?? 0} auto-cleared) across ${json.affected_attempts} attempt${json.affected_attempts === 1 ? "" : "s"}.`
+        );
+      } else {
+        setBulkBanner(
+          `Auto-matched ${json.auto_matched_count} of ${json.checked_count} pending response${json.checked_count === 1 ? "" : "s"} (spacing/formatting normalized) and updated ${json.affected_attempts} student attempt${json.affected_attempts === 1 ? "" : "s"}. ${json.remaining_pending_count} remaining for manual review.`
+        );
+      }
       await loadAnalytics();
     } finally {
       setAutoRegrading(false);
@@ -794,7 +802,7 @@ export function QuizAnalyticsClient({
                       <button
                         type="button"
                         disabled={autoRegrading || bulkApproving}
-                        onClick={handleAutoRegradePending}
+                        onClick={() => handleAutoRegradePending("formatting")}
                         className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-60"
                         title="Automatically grade pending answers that match the key after normalizing spaces, parentheses, and .0 decimals"
                       >
@@ -803,9 +811,22 @@ export function QuizAnalyticsClient({
                         ) : (
                           <Sparkles className="h-3.5 w-3.5" />
                         )}
-                        {autoRegrading
-                          ? "Auto-Matching..."
-                          : `Auto-Match Formatting (${pendingIds.length})`}
+                        Auto-Match Formatting ({pendingIds.length})
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={autoRegrading || bulkApproving}
+                        onClick={() => handleAutoRegradePending("ai")}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-purple-200 bg-purple-50 px-3.5 py-1.5 text-xs font-semibold text-purple-800 hover:bg-purple-100 disabled:opacity-60"
+                        title="Run AI semantic grading in a safe batch of 20 on pending answers whose questions have AI evaluation enabled"
+                      >
+                        {autoRegrading ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="h-3.5 w-3.5" />
+                        )}
+                        Run AI on Pending (Batch 20)
                       </button>
 
                       <button

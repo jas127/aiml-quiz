@@ -2,36 +2,51 @@ import { NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
 import { requireApiAdmin } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { matchesAcceptedAnswer, recalculateAttemptTotals } from "@/lib/grading";
+import {
+  gradeTextOrCodeQuestion,
+  matchesAcceptedAnswer,
+  recalculateAttemptTotals,
+} from "@/lib/grading";
 import type { AttemptAnswer, Question, QuestionGradingKey } from "@/types/database";
 
 const PAGE_SIZE = 1000;
 const CHUNK_SIZE = 50;
 
 export async function POST(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ quizId: string }> }
 ) {
   const { errorResponse } = await requireApiAdmin();
   if (errorResponse) return errorResponse;
 
   const { quizId } = await context.params;
+  let mode: "formatting" | "ai" = "formatting";
+  let batchLimit = 20;
+
+  try {
+    const body = await request.json();
+    if (body?.mode === "ai") mode = "ai";
+    if (typeof body?.limit === "number" && body.limit > 0 && body.limit <= 50) {
+      batchLimit = Math.floor(body.limit);
+    }
+  } catch {
+    // Empty body defaults to formatting mode
+  }
+
   const admin = createAdminClient();
 
   // 1. Load all questions & grading keys for this quiz
   const { data: questions } = await admin
     .from("questions")
-    .select("id, question_type, marks")
+    .select("*")
     .eq("quiz_id", quizId);
 
-  const typedQuestions = (questions ?? []) as Pick<
-    Question,
-    "id" | "question_type" | "marks"
-  >[];
+  const typedQuestions = (questions ?? []) as Question[];
   const questionIds = typedQuestions.map((q) => q.id);
 
   if (questionIds.length === 0) {
     return NextResponse.json({
+      mode,
       checked_count: 0,
       auto_matched_count: 0,
       remaining_pending_count: 0,
@@ -56,7 +71,7 @@ export async function POST(
   // 2. Load ALL pending manual review answers for this quiz (paginated past 1,000 rows)
   const pendingAnswers: Pick<
     AttemptAnswer,
-    "id" | "attempt_id" | "question_id" | "text_answer"
+    "id" | "attempt_id" | "question_id" | "text_answer" | "grading_method"
   >[] = [];
 
   for (let i = 0; i < questionIds.length; i += CHUNK_SIZE) {
@@ -65,7 +80,7 @@ export async function POST(
     while (true) {
       const { data, error } = await admin
         .from("attempt_answers")
-        .select("id, attempt_id, question_id, text_answer")
+        .select("id, attempt_id, question_id, text_answer, grading_method")
         .in("question_id", qChunk)
         .eq("needs_manual_review", true)
         .range(from, from + PAGE_SIZE - 1);
@@ -77,7 +92,90 @@ export async function POST(
     }
   }
 
-  // 3. Re-check each pending answer with formatting-tolerant matching
+  const affectedAttemptIds = new Set<string>();
+  const nowIso = new Date().toISOString();
+
+  if (mode === "ai") {
+    if (!process.env.AI_API_KEY && !process.env.AI_BACKUP_API_KEY) {
+      return NextResponse.json(
+        { error: "No AI_API_KEY or AI_BACKUP_API_KEY configured on the server." },
+        { status: 400 }
+      );
+    }
+
+    // Only run AI on pending answers whose question has AI enabled
+    const eligible = pendingAnswers.filter((ans) => {
+      const q = questionMap.get(ans.question_id);
+      const k = keyMap.get(ans.question_id);
+      return (
+        q &&
+        k &&
+        k.ai_grading_enabled &&
+        q.question_type !== "single_choice" &&
+        q.question_type !== "multiple_select" &&
+        (ans.text_answer ?? "").trim().length > 0
+      );
+    });
+
+    const batchToGrade = eligible.slice(0, batchLimit);
+    let gradedCount = 0;
+    let clearedCount = 0;
+
+    // Process 3 at a time to stay friendly with LLM RPM limits
+    for (let i = 0; i < batchToGrade.length; i += 3) {
+      const slice = batchToGrade.slice(i, i + 3);
+      await Promise.all(
+        slice.map(async (ans) => {
+          const q = questionMap.get(ans.question_id)!;
+          const k = keyMap.get(ans.question_id)!;
+          const res = await gradeTextOrCodeQuestion(q, k, ans.text_answer);
+          if (res.grading_method === "pending_manual") {
+            return; // AI still unavailable; leave untouched
+          }
+
+          const { error } = await admin
+            .from("attempt_answers")
+            .update({
+              awarded_marks: res.awarded_marks,
+              is_correct: res.is_correct,
+              grading_method: res.grading_method,
+              ai_confidence: res.ai_confidence,
+              ai_explanation: res.ai_explanation,
+              needs_manual_review: res.needs_manual_review,
+            })
+            .eq("id", ans.id);
+
+          if (!error) {
+            gradedCount += 1;
+            if (!res.needs_manual_review) clearedCount += 1;
+            affectedAttemptIds.add(ans.attempt_id);
+          }
+        })
+      );
+    }
+
+    const attemptIdList = Array.from(affectedAttemptIds);
+    for (let i = 0; i < attemptIdList.length; i += 25) {
+      const batch = attemptIdList.slice(i, i + 25);
+      await Promise.all(
+        batch.map((attemptId) => recalculateAttemptTotals(attemptId))
+      );
+    }
+
+    revalidatePath("/dashboard");
+    revalidatePath("/admin");
+
+    return NextResponse.json({
+      mode: "ai",
+      checked_count: batchToGrade.length,
+      auto_matched_count: gradedCount,
+      cleared_count: clearedCount,
+      remaining_pending_count: Math.max(0, pendingAnswers.length - clearedCount),
+      affected_attempts: affectedAttemptIds.size,
+    });
+  }
+
+  // Formatting-tolerant deterministic matching mode
   const matchedAnswers: Array<{
     id: string;
     attempt_id: string;
@@ -100,10 +198,6 @@ export async function POST(
       });
     }
   }
-
-  // 4. Update all matched answers in batches & recalculate affected attempts
-  const affectedAttemptIds = new Set<string>();
-  const nowIso = new Date().toISOString();
 
   for (let i = 0; i < matchedAnswers.length; i += 25) {
     const batch = matchedAnswers.slice(i, i + 25);
@@ -143,6 +237,7 @@ export async function POST(
   revalidatePath("/admin");
 
   return NextResponse.json({
+    mode: "formatting",
     checked_count: pendingAnswers.length,
     auto_matched_count: matchedAnswers.length,
     remaining_pending_count: pendingAnswers.length - matchedAnswers.length,

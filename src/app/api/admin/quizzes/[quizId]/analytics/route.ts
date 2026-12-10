@@ -9,6 +9,61 @@ import type {
   QuestionGradingKey,
 } from "@/types/database";
 
+const PAGE_SIZE = 1000;
+const IN_CHUNK_SIZE = 50;
+
+async function fetchAllAttemptsForQuiz(
+  admin: ReturnType<typeof createAdminClient>,
+  quizId: string
+): Promise<Attempt[]> {
+  const results: Attempt[] = [];
+  let from = 0;
+  while (true) {
+    const { data, error } = await admin
+      .from("attempts")
+      .select("*")
+      .eq("quiz_id", quizId)
+      .order("total_score", { ascending: false })
+      .order("id", { ascending: true })
+      .range(from, from + PAGE_SIZE - 1);
+
+    if (error || !data || data.length === 0) break;
+    results.push(...(data as Attempt[]));
+    if (data.length < PAGE_SIZE) break;
+    from += PAGE_SIZE;
+  }
+  return results;
+}
+
+async function fetchAllByInChunks<T>(
+  admin: ReturnType<typeof createAdminClient>,
+  table: string,
+  column: string,
+  ids: string[]
+): Promise<T[]> {
+  if (ids.length === 0) return [];
+  const results: T[] = [];
+
+  for (let i = 0; i < ids.length; i += IN_CHUNK_SIZE) {
+    const chunk = ids.slice(i, i + IN_CHUNK_SIZE);
+    let from = 0;
+    while (true) {
+      const { data, error } = await admin
+        .from(table)
+        .select("*")
+        .in(column, chunk)
+        .range(from, from + PAGE_SIZE - 1);
+
+      if (error || !data || data.length === 0) break;
+      results.push(...(data as T[]));
+      if (data.length < PAGE_SIZE) break;
+      from += PAGE_SIZE;
+    }
+  }
+
+  return results;
+}
+
 export async function GET(
   _request: Request,
   context: { params: Promise<{ quizId: string }> }
@@ -29,49 +84,44 @@ export async function GET(
     return NextResponse.json({ error: "Quiz not found" }, { status: 404 });
   }
 
-  const [{ data: questions }, { data: attempts }] = await Promise.all([
+  const [{ data: questions }, typedAttempts] = await Promise.all([
     admin
       .from("questions")
       .select("*")
       .eq("quiz_id", quizId)
       .order("order_index", { ascending: true }),
-    admin
-      .from("attempts")
-      .select("*")
-      .eq("quiz_id", quizId)
-      .order("total_score", { ascending: false }),
+    fetchAllAttemptsForQuiz(admin, quizId),
   ]);
 
   const typedQuestions = (questions ?? []) as Question[];
-  const typedAttempts = (attempts ?? []) as Attempt[];
 
   const studentIds = Array.from(new Set(typedAttempts.map((a) => a.student_id)));
   const attemptIds = typedAttempts.map((a) => a.id);
   const questionIds = typedQuestions.map((q) => q.id);
 
-  const [{ data: profiles }, { data: answers }, { data: gradingKeys }] =
-    await Promise.all([
-      studentIds.length > 0
-        ? admin.from("profiles").select("*").in("id", studentIds)
-        : Promise.resolve({ data: [] }),
-      attemptIds.length > 0
-        ? admin.from("attempt_answers").select("*").in("attempt_id", attemptIds)
-        : Promise.resolve({ data: [] }),
-      questionIds.length > 0
-        ? admin
-            .from("question_grading_keys")
-            .select("*")
-            .in("question_id", questionIds)
-        : Promise.resolve({ data: [] }),
-    ]);
+  const [profiles, answers, gradingKeys] = await Promise.all([
+    fetchAllByInChunks<Profile>(admin, "profiles", "id", studentIds),
+    fetchAllByInChunks<AttemptAnswer>(
+      admin,
+      "attempt_answers",
+      "attempt_id",
+      attemptIds
+    ),
+    fetchAllByInChunks<QuestionGradingKey>(
+      admin,
+      "question_grading_keys",
+      "question_id",
+      questionIds
+    ),
+  ]);
 
   const profileMap = new Map<string, Profile>();
-  for (const p of (profiles ?? []) as Profile[]) {
+  for (const p of profiles) {
     profileMap.set(p.id, p);
   }
 
   const keyMap = new Map<string, QuestionGradingKey>();
-  for (const k of (gradingKeys ?? []) as QuestionGradingKey[]) {
+  for (const k of gradingKeys) {
     keyMap.set(k.question_id, k);
   }
 
@@ -80,7 +130,7 @@ export async function GET(
     questionMap.set(q.id, q);
   }
 
-  const typedAnswers = (answers ?? []) as AttemptAnswer[];
+  const typedAnswers = answers;
   const answersByAttempt = new Map<string, AttemptAnswer[]>();
   const answersByQuestion = new Map<string, AttemptAnswer[]>();
 

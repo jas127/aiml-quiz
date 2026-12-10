@@ -14,12 +14,9 @@ set search_path = public
 as $$
 begin
   if tg_op = 'UPDATE' then
-    -- If manual_override_marks was edited, mirror it into awarded_marks
     if new.manual_override_marks is distinct from old.manual_override_marks
        and new.manual_override_marks is not null then
       new.awarded_marks := new.manual_override_marks;
-    -- Else if awarded_marks was edited directly (e.g. in Supabase Table Editor),
-    -- mirror it into manual_override_marks so both stay in sync
     elsif new.awarded_marks is distinct from old.awarded_marks
           and new.awarded_marks is not null then
       if old.manual_override_marks is not null or new.grading_method = 'manual_override' then
@@ -44,24 +41,22 @@ security definer
 set search_path = public
 as $$
 declare
-  v_attempt_id uuid;
-  v_total numeric(8,2);
-  v_needs_review boolean;
+  v_attempt_id uuid := coalesce(new.attempt_id, old.attempt_id);
 begin
-  v_attempt_id := coalesce(new.attempt_id, old.attempt_id);
-
-  select
-    coalesce(round(sum(coalesce(awarded_marks, manual_override_marks, 0))::numeric, 2), 0),
-    coalesce(bool_or(needs_manual_review), false)
-  into v_total, v_needs_review
-  from public.attempt_answers
-  where attempt_id = v_attempt_id;
-
-  update public.attempts
-  set total_score = v_total,
-      needs_manual_review = v_needs_review,
-      status = case when status = 'in_progress' then status else 'graded' end
-  where id = v_attempt_id;
+  update public.attempts a
+  set
+    total_score = coalesce((
+      select round(sum(coalesce(aa.awarded_marks, aa.manual_override_marks, 0))::numeric, 2)
+      from public.attempt_answers aa
+      where aa.attempt_id = v_attempt_id
+    ), 0),
+    needs_manual_review = coalesce((
+      select bool_or(aa.needs_manual_review)
+      from public.attempt_answers aa
+      where aa.attempt_id = v_attempt_id
+    ), false),
+    status = case when a.status = 'in_progress' then a.status else 'graded' end
+  where a.id = v_attempt_id;
 
   return null;
 end;

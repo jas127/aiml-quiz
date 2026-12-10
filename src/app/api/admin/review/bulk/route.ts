@@ -12,7 +12,7 @@ const bulkReviewItemSchema = z.object({
 });
 
 const bulkReviewSchema = z.object({
-  items: z.array(bulkReviewItemSchema).min(1).max(200),
+  items: z.array(bulkReviewItemSchema).min(1).max(1000),
 });
 
 export async function PATCH(request: Request) {
@@ -39,12 +39,21 @@ export async function PATCH(request: Request) {
     new Set(parsed.data.items.map((item) => item.answer_id))
   );
 
-  const { data: answers, error: fetchError } = await admin
-    .from("attempt_answers")
-    .select("id, attempt_id, question_id")
-    .in("id", answerIds);
+  const answers: Array<{ id: string; attempt_id: string; question_id: string }> =
+    [];
+  for (let i = 0; i < answerIds.length; i += 50) {
+    const chunk = answerIds.slice(i, i + 50);
+    const { data, error } = await admin
+      .from("attempt_answers")
+      .select("id, attempt_id, question_id")
+      .in("id", chunk);
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+    if (data) answers.push(...data);
+  }
 
-  if (fetchError || !answers || answers.length === 0) {
+  if (answers.length === 0) {
     return NextResponse.json(
       { error: "No matching answers found" },
       { status: 404 }

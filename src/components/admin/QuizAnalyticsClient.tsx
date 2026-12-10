@@ -107,6 +107,7 @@ export function QuizAnalyticsClient({ quizId }: { quizId: string }) {
     "students" | "leaderboard" | "questions" | "review"
   >("students");
   const [search, setSearch] = useState("");
+  const [reviewSearch, setReviewSearch] = useState("");
   const [reviewFilter, setReviewFilter] = useState<"pending" | "all">("pending");
 
   // Per-item override inputs & bulk selection
@@ -261,9 +262,17 @@ export function QuizAnalyticsClient({ quizId }: { quizId: string }) {
     );
   });
 
-  const visibleReviews = data.review_items.filter((r) =>
-    reviewFilter === "pending" ? r.needs_manual_review : true
-  );
+  const visibleReviews = data.review_items.filter((r) => {
+    if (reviewFilter === "pending" && !r.needs_manual_review) return false;
+    const q = reviewSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      r.student_name.toLowerCase().includes(q) ||
+      r.student_id_code.toLowerCase().includes(q) ||
+      r.question_prompt.toLowerCase().includes(q) ||
+      r.student_answer.toLowerCase().includes(q)
+    );
+  });
 
   return (
     <div className="space-y-6">
@@ -757,6 +766,17 @@ export function QuizAnalyticsClient({ quizId }: { quizId: string }) {
                 <span>{bulkBanner}</span>
               </div>
             )}
+
+            <div className="relative max-w-md">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <input
+                type="text"
+                value={reviewSearch}
+                onChange={(e) => setReviewSearch(e.target.value)}
+                placeholder="Search by student name, ID, question, or answer..."
+                className="w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3.5 py-2 text-sm focus:border-oxford-600 focus:outline-none"
+              />
+            </div>
 
             {visibleReviews.length === 0 ? (
               <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center">

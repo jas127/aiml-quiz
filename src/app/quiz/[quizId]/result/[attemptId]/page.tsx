@@ -14,6 +14,7 @@ import {
 import { requireStudentOrAdminPage } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { Navbar } from "@/components/Navbar";
+import { InlineGradeEditor } from "@/components/admin/InlineGradeEditor";
 import {
   formatDateTime,
   formatDuration,
@@ -54,7 +55,7 @@ export default async function QuizResultPage({
     notFound();
   }
 
-  const [{ data: quiz }, { data: rawQuestions }, { data: rawAnswers }] =
+  const [{ data: quiz }, { data: rawQuestions }, { data: rawAnswers }, { data: attemptOwner }] =
     await Promise.all([
       admin.from("quizzes").select("*").eq("id", quizId).single(),
       admin
@@ -65,6 +66,11 @@ export default async function QuizResultPage({
         .eq("quiz_id", quizId)
         .order("order_index", { ascending: true }),
       admin.from("attempt_answers").select("*").eq("attempt_id", attemptId),
+      admin
+        .from("profiles")
+        .select("full_name, email, student_id")
+        .eq("id", attempt.student_id)
+        .maybeSingle(),
     ]);
 
   if (!quiz) {
@@ -154,13 +160,23 @@ export default async function QuizResultPage({
       <Navbar profile={profile} activePath="dashboard" />
 
       <main className="mx-auto max-w-4xl px-4 py-10 sm:px-6">
-        <Link
-          href="/dashboard"
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          Back to assessments
-        </Link>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Link
+            href={isAdmin ? `/admin/quizzes/${quizId}/analytics` : "/dashboard"}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            {isAdmin ? "Back to Results & Review" : "Back to assessments"}
+          </Link>
+          {isAdmin && (
+            <Link
+              href={`/admin/quizzes/${quizId}/analytics?tab=review`}
+              className="text-xs font-semibold text-oxford-700 hover:underline"
+            >
+              Open All Pending Reviews &rarr;
+            </Link>
+          )}
+        </div>
 
         {/* Score Summary Card */}
         <section className="mt-5 rounded-2xl border border-slate-200/90 bg-white p-6 sm:p-8 shadow-sm">
@@ -175,6 +191,14 @@ export default async function QuizResultPage({
               <h1 className="mt-3 font-serif text-3xl font-medium text-slate-900">
                 {quiz.title}
               </h1>
+              {isAdmin && attemptOwner && (
+                <p className="mt-1.5 text-sm font-medium text-slate-700">
+                  Student: {attemptOwner.full_name || attemptOwner.email}{" "}
+                  <span className="font-mono text-xs text-slate-500">
+                    ({attemptOwner.student_id || attemptOwner.email})
+                  </span>
+                </p>
+              )}
               <p className="mt-1 text-xs text-slate-500">
                 Submitted{" "}
                 {attempt.submitted_at
@@ -488,6 +512,17 @@ export default async function QuizResultPage({
                         {ans.manual_feedback || ans.ai_explanation}
                       </div>
                     </div>
+                  )}
+
+                  {/* Admin Inline Manual Grade Override */}
+                  {isAdmin && ans?.id && (
+                    <InlineGradeEditor
+                      answerId={ans.id}
+                      initialMarks={awarded}
+                      maxMarks={Number(q.marks)}
+                      initialFeedback={ans.manual_feedback ?? ""}
+                      needsReview={Boolean(ans.needs_manual_review)}
+                    />
                   )}
                 </div>
               );

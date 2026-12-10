@@ -99,15 +99,22 @@ interface AnalyticsData {
   }>;
 }
 
-export function QuizAnalyticsClient({ quizId }: { quizId: string }) {
+export function QuizAnalyticsClient({
+  quizId,
+  initialTab = "students",
+}: {
+  quizId: string;
+  initialTab?: "students" | "leaderboard" | "questions" | "review";
+}) {
   const [data, setData] = useState<AnalyticsData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<
     "students" | "leaderboard" | "questions" | "review"
-  >("students");
+  >(initialTab);
   const [search, setSearch] = useState("");
   const [reviewSearch, setReviewSearch] = useState("");
+  const [reviewQuestionFilter, setReviewQuestionFilter] = useState<string>("all");
   const [reviewFilter, setReviewFilter] = useState<"pending" | "all">("pending");
 
   // Per-item override inputs & bulk selection
@@ -264,6 +271,12 @@ export function QuizAnalyticsClient({ quizId }: { quizId: string }) {
 
   const visibleReviews = data.review_items.filter((r) => {
     if (reviewFilter === "pending" && !r.needs_manual_review) return false;
+    if (
+      reviewQuestionFilter !== "all" &&
+      r.question_id !== reviewQuestionFilter
+    ) {
+      return false;
+    }
     const q = reviewSearch.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -273,6 +286,22 @@ export function QuizAnalyticsClient({ quizId }: { quizId: string }) {
       r.student_answer.toLowerCase().includes(q)
     );
   });
+
+  // Unique questions present in the review queue for the dropdown filter
+  const reviewQuestionOptions = Array.from(
+    new Map(
+      data.review_items.map((r) => [
+        r.question_id,
+        {
+          id: r.question_id,
+          prompt: r.question_prompt,
+          pendingCount: data.review_items.filter(
+            (x) => x.question_id === r.question_id && x.needs_manual_review
+          ).length,
+        },
+      ])
+    ).values()
+  );
 
   return (
     <div className="space-y-6">
@@ -767,15 +796,36 @@ export function QuizAnalyticsClient({ quizId }: { quizId: string }) {
               </div>
             )}
 
-            <div className="relative max-w-md">
-              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-              <input
-                type="text"
-                value={reviewSearch}
-                onChange={(e) => setReviewSearch(e.target.value)}
-                placeholder="Search by student name, ID, question, or answer..."
-                className="w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3.5 py-2 text-sm focus:border-oxford-600 focus:outline-none"
-              />
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+              <div className="relative flex-1 max-w-md">
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                <input
+                  type="text"
+                  value={reviewSearch}
+                  onChange={(e) => setReviewSearch(e.target.value)}
+                  placeholder="Search by student name, ID, question, or answer..."
+                  className="w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3.5 py-2 text-sm focus:border-oxford-600 focus:outline-none"
+                />
+              </div>
+
+              {reviewQuestionOptions.length > 1 && (
+                <select
+                  value={reviewQuestionFilter}
+                  onChange={(e) => setReviewQuestionFilter(e.target.value)}
+                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-oxford-600 focus:outline-none max-w-xs"
+                >
+                  <option value="all">
+                    All Questions ({data.review_items.length})
+                  </option>
+                  {reviewQuestionOptions.map((qOpt) => (
+                    <option key={qOpt.id} value={qOpt.id}>
+                      {qOpt.prompt.slice(0, 50)}
+                      {qOpt.prompt.length > 50 ? "…" : ""} ({qOpt.pendingCount}{" "}
+                      pending)
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
 
             {visibleReviews.length === 0 ? (

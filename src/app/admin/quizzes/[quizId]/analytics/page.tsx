@@ -8,11 +8,18 @@ export const dynamic = "force-dynamic";
 
 export default async function AdminQuizAnalyticsPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ quizId: string }>;
+  searchParams: Promise<{ tab?: string }>;
 }) {
   const { profile } = await requireAdminPage();
   const { quizId } = await params;
+  const { tab } = await searchParams;
+  const initialTab =
+    tab === "review" || tab === "leaderboard" || tab === "questions"
+      ? tab
+      : "students";
 
   return (
     <div className="min-h-screen bg-canvas">
@@ -35,7 +42,7 @@ export default async function AdminQuizAnalyticsPage({
           </Link>
         </div>
 
-        <QuizAnalyticsClient quizId={quizId} />
+        <QuizAnalyticsClient quizId={quizId} initialTab={initialTab} />
       </main>
     </div>
   );

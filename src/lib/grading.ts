@@ -48,6 +48,78 @@ export function normalizeTextAnswer(input: string, isCode: boolean): string {
     .trim();
 }
 
+/**
+ * Formatting-tolerant normalization for short/technical answers so harmless
+ * spacing/formatting differences like "6,6" vs "6, 6", "(1,30)" vs "(1, 30)",
+ * "(1, 30.0)" vs "1, 30", or "[1,2]" vs "[1, 2]" match automatically.
+ */
+export function normalizeFormattingTolerant(input: string): string {
+  return normalizeTextAnswer(input, false)
+    // Normalize trailing .0 on integers (e.g. Python float 30.0 -> 30, keeps 30.5)
+    .replace(/(\d+)\.0+(?=\D|$)/g, "$1")
+    // Remove spaces around common punctuation/delimiters
+    .replace(/\s*([,;:=+\-*/<>()[\]{}])\s*/g, "$1")
+    .trim();
+}
+
+function stripOuterWrapper(s: string): string {
+  let out = s.trim();
+  while (
+    (out.startsWith("(") && out.endsWith(")")) ||
+    (out.startsWith("[") && out.endsWith("]")) ||
+    (out.startsWith('"') && out.endsWith('"')) ||
+    (out.startsWith("'") && out.endsWith("'"))
+  ) {
+    out = out.slice(1, -1).trim();
+  }
+  return out;
+}
+
+export function matchesAcceptedAnswer(
+  rawAnswer: string,
+  key: Pick<QuestionGradingKey, "expected_answer" | "accepted_alternatives">,
+  isCode: boolean
+): boolean {
+  const candidateKeys: string[] = [];
+  if (key.expected_answer && key.expected_answer.trim().length > 0) {
+    candidateKeys.push(key.expected_answer);
+  }
+  for (const alt of key.accepted_alternatives ?? []) {
+    if (alt && alt.trim().length > 0) {
+      candidateKeys.push(alt);
+    }
+  }
+  if (candidateKeys.length === 0) return false;
+
+  const normalizedStudent = normalizeTextAnswer(rawAnswer, isCode);
+  if (
+    candidateKeys.some(
+      (k) => normalizeTextAnswer(k, isCode) === normalizedStudent
+    )
+  ) {
+    return true;
+  }
+
+  // For non-code answers, also allow formatting/spacing-insensitive comparison
+  if (!isCode) {
+    const tolerantStudent = normalizeFormattingTolerant(rawAnswer);
+    const unwrappedStudent = stripOuterWrapper(tolerantStudent);
+
+    for (const k of candidateKeys) {
+      const tolerantKey = normalizeFormattingTolerant(k);
+      if (tolerantKey === tolerantStudent) return true;
+      if (
+        unwrappedStudent.length > 0 &&
+        stripOuterWrapper(tolerantKey) === unwrappedStudent
+      ) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 function getNegativePenalty(quiz: Quiz, question: Question): number {
   if (!quiz.negative_marking_enabled) return 0;
   if (question.negative_marks !== null && question.negative_marks !== undefined) {
@@ -331,21 +403,9 @@ export async function gradeTextOrCodeQuestion(
   }
 
   const isCode = question.question_type === "code";
-  const normalizedStudent = normalizeTextAnswer(trimmed, isCode);
 
-  // Stage 1 & 2: Normalization + Expected / Accepted-alias exact matching
-  const candidateKeys: string[] = [];
-  if (key.expected_answer && key.expected_answer.trim().length > 0) {
-    candidateKeys.push(key.expected_answer);
-  }
-  for (const alt of key.accepted_alternatives ?? []) {
-    if (alt && alt.trim().length > 0) {
-      candidateKeys.push(alt);
-    }
-  }
-
-  const normalizedKeys = candidateKeys.map((k) => normalizeTextAnswer(k, isCode));
-  if (normalizedKeys.includes(normalizedStudent)) {
+  // Stage 1 & 2: Normalization + Expected / Accepted-alias exact & formatting-tolerant matching
+  if (matchesAcceptedAnswer(trimmed, key, isCode)) {
     return {
       awarded_marks: maxMarks,
       is_correct: true,

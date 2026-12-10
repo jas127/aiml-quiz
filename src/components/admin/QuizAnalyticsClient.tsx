@@ -123,6 +123,7 @@ export function QuizAnalyticsClient({
   const [savingReviewId, setSavingReviewId] = useState<string | null>(null);
   const [selectedReviewIds, setSelectedReviewIds] = useState<Set<string>>(new Set());
   const [bulkApproving, setBulkApproving] = useState(false);
+  const [autoRegrading, setAutoRegrading] = useState(false);
   const [bulkBanner, setBulkBanner] = useState<string | null>(null);
 
   const loadAnalytics = useCallback(async () => {
@@ -239,6 +240,28 @@ export function QuizAnalyticsClient({
       await loadAnalytics();
     } finally {
       setBulkApproving(false);
+    }
+  }
+
+  async function handleAutoRegradePending() {
+    if (autoRegrading) return;
+    setAutoRegrading(true);
+    setBulkBanner(null);
+    try {
+      const res = await fetch(`/api/admin/quizzes/${quizId}/regrade-pending`, {
+        method: "POST",
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(json.error || "Auto-regrade failed.");
+        return;
+      }
+      setBulkBanner(
+        `Auto-matched ${json.auto_matched_count} of ${json.checked_count} pending response${json.checked_count === 1 ? "" : "s"} (spacing/formatting normalized) and updated ${json.affected_attempts} student attempt${json.affected_attempts === 1 ? "" : "s"}. ${json.remaining_pending_count} remaining for manual review.`
+      );
+      await loadAnalytics();
+    } finally {
+      setAutoRegrading(false);
     }
   }
 
@@ -767,23 +790,42 @@ export function QuizAnalyticsClient({
                   )}
 
                   {pendingIds.length > 0 && (
-                    <button
-                      type="button"
-                      disabled={bulkApproving}
-                      onClick={() => {
-                        if (
-                          window.confirm(
-                            `Approve all ${pendingIds.length} pending response(s) with their current marks?`
-                          )
-                        ) {
-                          handleBulkApprove(pendingIds);
-                        }
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      Approve All Pending ({pendingIds.length})
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        disabled={autoRegrading || bulkApproving}
+                        onClick={handleAutoRegradePending}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-60"
+                        title="Automatically grade pending answers that match the key after normalizing spaces, parentheses, and .0 decimals"
+                      >
+                        {autoRegrading ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="h-3.5 w-3.5" />
+                        )}
+                        {autoRegrading
+                          ? "Auto-Matching..."
+                          : `Auto-Match Formatting (${pendingIds.length})`}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={bulkApproving || autoRegrading}
+                        onClick={() => {
+                          if (
+                            window.confirm(
+                              `Approve all ${pendingIds.length} pending response(s) with their current marks?`
+                            )
+                          ) {
+                            handleBulkApprove(pendingIds);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Approve All Pending ({pendingIds.length})
+                      </button>
+                    </>
                   )}
                 </div>
               )}
